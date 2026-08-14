@@ -1,0 +1,164 @@
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+enum Role {
+  PATIENT
+  RECEPTIONIST
+  TRIAGE_NURSE
+  DOCTOR
+  ADMIN
+}
+
+enum TriageCategory {
+  IMMEDIATE    // Category 1: Resuscitation / Life-threatening (Base Score: 100)
+  EMERGENCY    // Category 2: Urgent / High Risk (Base Score: 80)
+  URGENT       // Category 3: Serious non-life-threatening (Base Score: 60)
+  SEMI_URGENT  // Category 4: Moderate severity (Base Score: 40)
+  NON_URGENT   // Category 5: Minor symptoms (Base Score: 20)
+}
+
+enum QueueStatus {
+  CHECKED_IN
+  TRIAGED
+  WAITING
+  CALLED
+  IN_CONSULTATION
+  TESTS_PENDING
+  COMPLETED
+  NO_SHOW
+  CANCELLED
+}
+
+model User {
+  id            String         @id @default(uuid())
+  email         String         @unique
+  passwordHash  String
+  fullName      String
+  role          Role           @default(PATIENT)
+  phone         String?
+  createdAt     DateTime       @default(now())
+  updatedAt     DateTime       @updatedAt
+
+  departmentId  String?
+  department    Department?    @relation(fields: [departmentId], references: [id])
+  sessionsServed QueueSession[] @relation("DoctorSessions")
+  triageEvents   TriageEvent[]  @relation("EvaluatedBy")
+  auditLogs      AuditLog[]
+
+  @@index([role])
+}
+
+model Department {
+  id          String      @id @default(uuid())
+  name        String      @unique
+  code        String      @unique
+  description String?
+  isActive    Boolean     @default(true)
+  users       User[]
+  queues      QueueItem[]
+}
+
+model Patient {
+  id               String         @id @default(uuid())
+  mrn              String         @unique // Medical Record Number (e.g., MRN-88214)
+  firstName        String
+  lastName         String
+  dob              DateTime
+  gender           String
+  phone            String
+  email            String?
+  emergencyContact String?
+  latitude         Float?
+  longitude        Float?
+  createdAt        DateTime       @default(now())
+  updatedAt        DateTime       @updatedAt
+
+  triageEvents     TriageEvent[]
+  queueItems       QueueItem[]
+  queueSessions    QueueSession[]
+}
+
+model TriageEvent {
+  id              String         @id @default(uuid())
+  patientId       String
+  patient         Patient        @relation(fields: [patientId], references: [id])
+  evaluatedById   String
+  evaluatedBy     User           @relation("EvaluatedBy", fields: [evaluatedById], references: [id])
+  triageCategory  TriageCategory
+  chiefComplaint  String
+  systolicBP      Int?
+  diastolicBP     Int?
+  heartRate       Int?
+  oxygenSat       Float?
+  temperature     Float?
+  painScale       Int            @default(0) // 0 - 10
+  calculatedScore Int            // Weight score combining vitals & ESI rating
+  isHighRisk      Boolean        @default(false)
+  notes           String?
+  createdAt       DateTime       @default(now())
+
+  queueItem       QueueItem?
+
+  @@index([patientId])
+  @@index([calculatedScore])
+}
+
+model QueueItem {
+  id               String       @id @default(uuid())
+  ticketNumber     String       @unique // E.g., ER-104
+  patientId        String
+  patient          Patient      @relation(fields: [patientId], references: [id])
+  triageEventId    String       @unique
+  triageEvent      TriageEvent  @relation(fields: [triageEventId], references: [id])
+  departmentId     String
+  department       Department   @relation(fields: [departmentId], references: [id])
+  
+  status           QueueStatus  @default(WAITING)
+  priorityScore    Int          // Dynamic score: Base Triage Score + (WaitTimeMinutes * EscalationRate)
+  estimatedWaitMin Int
+  version          Int          @default(1) // Optimistic concurrency version
+
+  checkInTime      DateTime     @default(now())
+  calledAt         DateTime?
+  completedAt      DateTime?
+
+  sessions         QueueSession[]
+
+  @@index([departmentId, status, priorityScore])
+  @@index([status])
+}
+
+model QueueSession {
+  id            String    @id @default(uuid())
+  queueItemId   String
+  queueItem     QueueItem @relation(fields: [queueItemId], references: [id])
+  doctorId      String
+  doctor        User      @relation("DoctorSessions", fields: [doctorId], references: [id])
+  patientId     String
+  patient       Patient   @relation(fields: [patientId], references: [id])
+  roomNumber    String
+  startedAt     DateTime  @default(now())
+  endedAt       DateTime?
+  diagnosis     String?
+  prescriptions String?
+  nextAction    String?   // E.g., "DISCHARGE", "LAB_TEST", "ADMIT"
+}
+
+model AuditLog {
+  id        String   @id @default(uuid())
+  userId    String?
+  user      User?    @relation(fields: [userId], references: [id])
+  action    String   // E.g., "PATIENT_PULLED", "TRIAGE_UPDATED", "CONCURRENCY_LOCK_ACQUIRED"
+  entity    String   // E.g., "QueueItem"
+  entityId  String
+  details   String   // JSON string
+  createdAt DateTime @default(now())
+
+  @@index([entity, entityId])
+}
